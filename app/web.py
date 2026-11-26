@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 
 from flask import (Flask, jsonify, render_template, request, send_file)
 
-from trainer import Trainer, TrainingError
+from trainer import StaleRunError, Trainer, TrainingError
 
 DATA_DIR = os.environ.get("TRAINER_DATA_DIR", "/data")
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
@@ -58,6 +59,8 @@ def start_training():
 
 @app.get("/api/status")
 def get_status():
+    # One consistent snapshot: progress, run state and download eligibility
+    # all describe the same training, identified by ``run_id``.
     status = trainer.status()
     if status is None:
         return jsonify({"ok": True, "status": None})
@@ -75,11 +78,17 @@ def reset_progress():
 
 @app.get("/api/weights")
 def download_weights():
-    blob = trainer.weights_bytes()
+    # ``run_id`` is the training the page is displaying. Without it the
+    # download would silently hand out whatever run happens to be current.
+    run_id = request.args.get("run_id")
+    try:
+        blob = trainer.weights_for(run_id)
+    except StaleRunError as exc:
+        return jsonify({"ok": False, "error": str(exc),
+                        "refresh_required": True}), 409
     if blob is None:
         return jsonify({"ok": False,
                         "error": "权重尚不可下载（训练未完成）"}), 409
-    import io
     return send_file(
         io.BytesIO(blob),
         mimetype="application/octet-stream",

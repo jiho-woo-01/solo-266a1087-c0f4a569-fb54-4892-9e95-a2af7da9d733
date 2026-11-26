@@ -16,7 +16,30 @@ docker compose 一键启动，带批次级原子检查点、崩溃续训和权�
 - **确定性保证**：同一 CSV、种子、轮数下，续训与不中断训练得到的最终权重
   逐项一致（float64，字节级相同）。
 - 训练结束后可从网页下载 `weights.npz`（含 `weights`、`bias`、`seed`、
-  `epochs`、`csv_hash`）。
+  `epochs`、`csv_hash`、`run_id`）。
+
+## 多标签页与训练身份（run_id）
+
+每次训练（包括重置后的重新训练）都有一个持久化的 `run_id`，写入
+`checkpoint.npz` 与 `status.json`。服务端与网页都以此为准，避免多个标签页
+互相串扰：
+
+- **每次轮询是一个一致快照**：`/api/status` 的进度、`running`/`finished`、
+  错误信息与下载资格 `has_weights` 全部来自同一份检查点与同一 `run_id`；
+  与当前训练 `run_id` 不一致的旧 `status.json` 会被直接忽略，不会把上一次
+  的进度或“运行中”状态混进新训练。
+- **下载绑定到页面显示的那次训练**：网页下载时携带页面当前显示的
+  `run_id`（`/api/weights?run_id=…`）。服务端只在该 `run_id` 仍是当前训练
+  且已完成时才返回权重。若该训练已被重置或被新一轮训练（即使 CSV、种子、
+  轮数完全相同）替换，返回 `409` 与 `refresh_required: true`，网页提示
+  **刷新页面**，绝不会下载到另一轮训练的权重。
+- **读取不阻塞其他标签页**：状态查询与权重打包只在锁内打开检查点文件，
+  解析/打包在锁外进行，因此另一个标签页在读取期间仍可**重置已完成的训练
+  并立即发起下一次训练**；在途请求会基于它打开的那份完整检查点得到一致
+  结果。
+- **服务重启后可下载**：`run_id` 持久化在检查点中，重启后刷新网页即可
+  看到原训练为“已完成 / 非运行中”，并可用新的 `run_id` 下载原有检查点中
+  训练完成的权重。
 
 ## 快速开始（Docker Compose）
 
@@ -100,9 +123,9 @@ python3 scripts/make_sample_csv.py samples/mnist_tiny.csv --n 200 --seed 1
 | GET | `/` | 训练页面 |
 | GET | `/health` | 健康检查 |
 | POST | `/api/train` | multipart 上传 `csv`、`seed`、`epochs`，启动或续训 |
-| GET | `/api/status` | 查询状态（含 `total_batches_saved` 等） |
-| POST | `/api/reset` | 清空检查点与进度 |
-| GET | `/api/weights` | 训练完成后下载 `weights.npz`（未完成返回 409） |
+| GET | `/api/status` | 查询状态（含 `run_id`、`total_batches_saved`、`has_weights` 等，单次快照内一致） |
+| POST | `/api/reset` | 清空检查点与进度（训练进行中会被拒绝） |
+| GET | `/api/weights?run_id=…` | 下载该 `run_id` 对应训练的 `weights.npz`；训练未完成或该训练已过期（已重置/被替换）返回 409 |
 
 ## 测试
 
@@ -116,7 +139,9 @@ python3 -m pytest tests/ -q
 - 续训 vs 不中断权重逐项一致（含多次崩溃、写盘途中崩溃、epoch 边界）；
 - CSV 内容/种子/轮数变化的拒绝与进度保留；
 - CSV 校验、指纹稳定性；
-- 完整 HTTP 生命周期、权重下载、错误处理。
+- 完整 HTTP 生命周期、权重下载、错误处理；
+- 训练身份隔离：旧 `status.json` 被忽略、重置/同参数重训后旧页面下载被拒绝
+  并要求刷新、读取期间可并发重置并开始下一轮、服务重启后仍可下载。
 
 ## 目录结构
 

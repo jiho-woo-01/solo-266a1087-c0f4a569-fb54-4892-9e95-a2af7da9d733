@@ -110,6 +110,11 @@
 <script>
 const $ = (id) => document.getElementById(id);
 
+// The training run this page is currently displaying. Every poll that shows
+// progress must correspond to exactly one training; downloads must request
+// this same run so the page never hands out a different training's weights.
+let currentRunId = null;
+
 function showMsg(text, kind) {
   const el = $("formMsg");
   el.textContent = text;
@@ -117,18 +122,24 @@ function showMsg(text, kind) {
 }
 function clearMsg() { $("formMsg").className = "msg"; }
 
-async function refresh() {
-  const r = await fetch("/api/status");
-  const body = await r.json();
-  const s = body.status;
-  const pill = $("stPill");
+function clearStatusRows() {
+  ["stBatches","stEpoch","stBatchInEpoch","stShape",
+   "stParams","stHash","stError"].forEach(id => $(id).textContent = "–");
+}
+
+function renderStatus(s) {
   if (!s) {
+    clearStatusRows();
+    const pill = $("stPill");
     pill.className = "pill idle"; pill.textContent = "空闲（无检查点）";
-    ["stBatches","stEpoch","stBatchInEpoch","stShape",
-     "stParams","stHash","stError"].forEach(id => $(id).textContent = "–");
     $("downloadBtn").disabled = true;
+    $("startBtn").disabled = false;
+    currentRunId = null;
     return;
   }
+  // The whole row set below comes from a single status snapshot, including
+  // its run_id, so progress/running/finished/has_weights always agree.
+  const pill = $("stPill");
   if (s.error) { pill.className = "pill err"; pill.textContent = "出错"; }
   else if (s.running) { pill.className = "pill run"; pill.textContent = "训练中"; }
   else if (s.finished) { pill.className = "pill done"; pill.textContent = "已完成"; }
@@ -142,8 +153,23 @@ async function refresh() {
   $("stParams").textContent = "seed=" + s.seed + "，epochs=" + s.epochs;
   $("stHash").textContent = s.csv_hash;
   $("stError").textContent = s.error || "–";
-  $("downloadBtn").disabled = !s.finished || s.running;
+  $("downloadBtn").disabled = !s.has_weights || s.running;
   $("startBtn").disabled = s.running;
+  currentRunId = s.run_id;
+}
+
+async function refresh() {
+  let body;
+  try {
+    const r = await fetch("/api/status", { cache: "no-store" });
+    body = await r.json();
+  } catch (e) {
+    return;  // transient network error: keep showing the last snapshot
+  }
+  const s = body.status;
+  // Different run than what this page was displaying: replace everything in
+  // one render so no field from the old run survives into the new one.
+  renderStatus(s);
 }
 
 $("startBtn").addEventListener("click", async () => {
@@ -182,8 +208,44 @@ $("resetBtn").addEventListener("click", async () => {
   refresh();
 });
 
-$("downloadBtn").addEventListener("click", () => {
-  window.location.href = "/api/weights";
+$("downloadBtn").addEventListener("click", async () => {
+  if (!currentRunId) {
+    showMsg("还没有可下载的训练结果，请先开始训练。", "error");
+    return;
+  }
+  // Ask for exactly the run this page is displaying. If it was reset or
+  // replaced (even by an identical CSV/seed/epochs run), the server refuses
+  // and we prompt the user to refresh rather than downloading another run.
+  const url = "/api/weights?run_id=" + encodeURIComponent(currentRunId);
+  try {
+    const r = await fetch(url, { cache: "no-store" });
+    if (!r.ok) {
+      let body = {};
+      try { body = await r.json(); } catch (e) { /* non-JSON body */ }
+      if (body.refresh_required) {
+        // This page's displayed training was reset or replaced. Refuse to
+        // hand out the current run's weights and ask for a refresh.
+        showMsg(body.error + "\n请刷新页面查看当前进度后再下载。", "error");
+      } else {
+        showMsg(body.error || "权重尚不可下载。", "error");
+      }
+      return;
+    }
+    const blob = await r.blob();
+    const disposition = r.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/);
+    const filename = match ? match[1] : "weights.npz";
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objectUrl);
+  } catch (e) {
+    showMsg("下载失败：" + e, "error");
+  }
 });
 
 refresh();
