@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手写数字线性分类器 · 训练台</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --line: #e3e6ea;
+    --ink: #1f2430; --muted: #6b7280; --accent: #2563eb;
+    --ok: #15803d; --warn: #b45309; --err: #b91c1c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.6 -apple-system, "Segoe UI", "PingFang SC",
+          "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 880px; margin: 32px auto; padding: 0 20px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; font-size: 13px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; padding: 20px 22px; margin-bottom: 18px;
+  }
+  .card h2 { font-size: 15px; margin: 0 0 14px; }
+  label { display: block; font-size: 13px; color: var(--muted);
+          margin-bottom: 4px; }
+  input[type=number], input[type=file] {
+    width: 100%; padding: 9px 10px; border: 1px solid var(--line);
+    border-radius: 8px; font-size: 14px; background: #fff;
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  button {
+    border: 0; border-radius: 8px; padding: 10px 18px; font-size: 14px;
+    cursor: pointer; color: #fff; background: var(--accent);
+  }
+  button.secondary { background: #4b5563; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .row { display: flex; gap: 10px; align-items: center; margin-top: 16px; }
+  .msg { margin-top: 12px; font-size: 13px; border-radius: 8px;
+         padding: 9px 12px; display: none; white-space: pre-wrap; }
+  .msg.show { display: block; }
+  .msg.error { background: #fef2f2; color: var(--err);
+               border: 1px solid #fecaca; }
+  .msg.ok { background: #f0fdf4; color: var(--ok);
+            border: 1px solid #bbf7d0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  td:first-child { color: var(--muted); width: 42%; }
+  tr:last-child td { border-bottom: 0; }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 999px;
+          font-size: 12px; }
+  .pill.run { background: #dbeafe; color: #1d4ed8; }
+  .pill.done { background: #dcfce7; color: var(--ok); }
+  .pill.idle { background: #f3f4f6; color: var(--muted); }
+  .pill.err { background: #fee2e2; color: var(--err); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          font-size: 12px; word-break: break-all; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>手写数字线性分类器 · 训练台</h1>
+  <p class="sub">Flask + NumPy · 动量 SGD · 每批次原子检查点 · 崩溃可续训</p>
+
+  <div class="card">
+    <h2>启动 / 续训</h2>
+    <div>
+      <label for="csv">带标签的像素 CSV（首列为标签 0–9，其余列为 0–255 像素）</label>
+      <input type="file" id="csv" accept=".csv,text/csv">
+      <div class="hint">续训时请重新选择同一份 CSV；内容发生变化会被拒绝，原进度保留。</div>
+    </div>
+    <div class="grid" style="margin-top:14px;">
+      <div>
+        <label for="seed">随机种子（非负整数）</label>
+        <input type="number" id="seed" value="42" min="0" step="1">
+      </div>
+      <div>
+        <label for="epochs">训练轮数（正整数）</label>
+        <input type="number" id="epochs" value="3" min="1" step="1">
+      </div>
+    </div>
+    <div class="row">
+      <button id="startBtn">开始训练</button>
+      <button id="resetBtn" class="secondary">重置进度</button>
+    </div>
+    <div id="formMsg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <h2>训练状态</h2>
+    <table>
+      <tr><td>状态</td><td><span id="stPill" class="pill idle">空闲</span></td></tr>
+      <tr><td>已保存的批次数</td><td id="stBatches">–</td></tr>
+      <tr><td>当前轮次</td><td id="stEpoch">–</td></tr>
+      <tr><td>轮内批次</td><td id="stBatchInEpoch">–</td></tr>
+      <tr><td>样本 / 特征数</td><td id="stShape">–</td></tr>
+      <tr><td>种子 / 轮数</td><td id="stParams">–</td></tr>
+      <tr><td>数据指纹 (SHA-256)</td><td id="stHash" class="mono">–</td></tr>
+      <tr><td>错误信息</td><td id="stError">–</td></tr>
+    </table>
+    <div class="row">
+      <button id="downloadBtn" class="secondary" disabled>下载权重 (weights.npz)</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+function showMsg(text, kind) {
+  const el = $("formMsg");
+  el.textContent = text;
+  el.className = "msg show " + kind;
+}
+function clearMsg() { $("formMsg").className = "msg"; }
+
+async function refresh() {
+  const r = await fetch("/api/status");
+  const body = await r.json();
+  const s = body.status;
+  const pill = $("stPill");
+  if (!s) {
+    pill.className = "pill idle"; pill.textContent = "空闲（无检查点）";
+    ["stBatches","stEpoch","stBatchInEpoch","stShape",
+     "stParams","stHash","stError"].forEach(id => $(id).textContent = "–");
+    $("downloadBtn").disabled = true;
+    return;
+  }
+  if (s.error) { pill.className = "pill err"; pill.textContent = "出错"; }
+  else if (s.running) { pill.className = "pill run"; pill.textContent = "训练中"; }
+  else if (s.finished) { pill.className = "pill done"; pill.textContent = "已完成"; }
+  else { pill.className = "pill idle"; pill.textContent = "已暂停（可续训）"; }
+
+  $("stBatches").textContent = s.total_batches_saved;
+  $("stEpoch").textContent = s.epoch + " / " + s.epochs;
+  $("stBatchInEpoch").textContent =
+    s.batch_in_epoch + " / " + s.batches_per_epoch;
+  $("stShape").textContent = s.n_samples + " 个样本 × " + s.n_features + " 像素";
+  $("stParams").textContent = "seed=" + s.seed + "，epochs=" + s.epochs;
+  $("stHash").textContent = s.csv_hash;
+  $("stError").textContent = s.error || "–";
+  $("downloadBtn").disabled = !s.finished || s.running;
+  $("startBtn").disabled = s.running;
+}
+
+$("startBtn").addEventListener("click", async () => {
+  clearMsg();
+  const fileInput = $("csv");
+  if (!fileInput.files.length) {
+    showMsg("请先选择 CSV 文件。", "error"); return;
+  }
+  const fd = new FormData();
+  fd.append("csv", fileInput.files[0]);
+  fd.append("seed", $("seed").value);
+  fd.append("epochs", $("epochs").value);
+  $("startBtn").disabled = true;
+  try {
+    const r = await fetch("/api/train", { method: "POST", body: fd });
+    const body = await r.json();
+    if (body.ok) {
+      showMsg((body.mode === "resume" ? "已从检查点续训" : "训练已启动")
+        + "，已保存批次起点：" + body.total_batches_saved, "ok");
+    } else {
+      showMsg(body.error, "error");
+    }
+  } catch (e) {
+    showMsg("请求失败：" + e, "error");
+  } finally {
+    refresh();
+  }
+});
+
+$("resetBtn").addEventListener("click", async () => {
+  if (!confirm("确定清空检查点和训练进度吗？")) return;
+  const r = await fetch("/api/reset", { method: "POST" });
+  const body = await r.json();
+  if (body.ok) showMsg("进度已重置。", "ok");
+  else showMsg(body.error, "error");
+  refresh();
+});
+
+$("downloadBtn").addEventListener("click", () => {
+  window.location.href = "/api/weights";
+});
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

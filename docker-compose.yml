@@ -1,0 +1,18 @@
+services:
+  trainer:
+    build: .
+    image: digit-linear-trainer:latest
+    container_name: digit-linear-trainer
+    ports:
+      - "5000:5000"
+    volumes:
+      - trainer_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  trainer_data:
